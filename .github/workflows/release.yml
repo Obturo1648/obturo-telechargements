@@ -1,0 +1,201 @@
+name: Publier une version OBTURO
+
+# Lancement manuel : onglet Actions > « Publier une version OBTURO » > Run workflow.
+# Ce flux tourne dans le dépôt public (Mac GitHub disponibles) et récupère le code dans le dépôt privé.
+# Compile Mac (puce Apple + Intel) et Windows, signe les mises à jour,
+# publie les installateurs dans le dépôt public et prépare le manifeste pour WordPress.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Numéro de version (ex. 1.0.0)'
+        required: true
+        default: '1.0.0'
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version }}
+  RELEASES_REPO: Obturo1648/obturo-telechargements
+  # Clé publique de vérification des mises à jour (pas secrète).
+  OBTURO_UPDATE_PUBKEY: dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDAwQjNFNUNGQzc1NUZEMTUKUldRVi9WWEh6K1d6QUp6bzhiYWhXQm5SNGY2Y3lkaS9KUEZMRW5JUW4rcWlWdmI1MGs5aWMxOU0K
+
+jobs:
+  verifier:
+    name: Vérifications
+    runs-on: ubuntu-latest
+    steps:
+      - name: Numéro de version et secrets
+        env:
+          K: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          P: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          T: ${{ secrets.SOURCE_TOKEN }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Numéro de version invalide : $VERSION"; exit 1; }
+          [ -n "$K" ] || { echo "::error::Secret TAURI_SIGNING_PRIVATE_KEY manquant"; exit 1; }
+          [ -n "$P" ] || { echo "::error::Secret TAURI_SIGNING_PRIVATE_KEY_PASSWORD manquant"; exit 1; }
+          [ -n "$T" ] || { echo "::error::Secret SOURCE_TOKEN manquant (lancer « Préparer la compilation publique » dans le dépôt privé)"; exit 1; }
+          echo "OK"
+
+  macos:
+    name: Mac (${{ matrix.label }})
+    needs: verifier
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            label: arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            label: intel
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Obturo1648/obturo-photo-studio-pro
+          token: ${{ secrets.SOURCE_TOKEN }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: astral-sh/setup-uv@v6
+      - name: Numéro de version
+        run: |
+          node -e '
+          const fs=require("fs"),v=process.env.VERSION,f="src-tauri/tauri.conf.json";
+          const c=JSON.parse(fs.readFileSync(f,"utf8")); c.version=v;
+          for (const w of (c.app.windows||[])) if (w.title) w.title=w.title.replace(/\d+\.\d+\.\d+/,v);
+          fs.writeFileSync(f,JSON.stringify(c,null,2)+"\n");'
+      - name: Moteur RAW (Python autonome + rawpy)
+        run: |
+          set -euo pipefail
+          uv python install 3.12.10
+          SRC=$(ls -d "$(uv python dir)"/cpython-3.12.10-macos-*-none | head -1)
+          E=src-tauri/raw-engine
+          rm -rf "$E"
+          cp -R "$SRC" "$E"
+          find "$E" -name EXTERNALLY-MANAGED -delete
+          "$E/bin/python3" -m ensurepip --upgrade || true
+          "$E/bin/python3" -m pip install --no-cache-dir --only-binary=:all: rawpy==0.25.1 Pillow==11.3.0 numpy==2.2.6
+          rm -rf "$E/lib/python3.12/test" "$E/lib/python3.12/idlelib" "$E/lib/python3.12/turtledemo"
+          "$E/bin/python3" -I -c 'import rawpy, numpy; from PIL import Image; Image.fromarray(numpy.zeros((2,2,3),dtype=numpy.uint8)).tobytes(); print("Moteur RAW OK", rawpy.__version__)'
+      - name: Compilation
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          rustup target add ${{ matrix.target }}
+          npx --yes @tauri-apps/cli@2 build --target ${{ matrix.target }} --bundles app,dmg
+      - name: Rassembler les fichiers
+        run: |
+          set -euo pipefail
+          B=src-tauri/target/${{ matrix.target }}/release/bundle
+          mkdir -p out
+          cp "$(ls "$B"/dmg/*.dmg | head -1)" "out/OBTURO-$VERSION-mac-${{ matrix.label }}.dmg"
+          T=$(ls "$B"/macos/*.app.tar.gz | head -1)
+          cp "$T" "out/OBTURO-$VERSION-mac-${{ matrix.label }}.app.tar.gz"
+          cp "$T.sig" "out/OBTURO-$VERSION-mac-${{ matrix.label }}.app.tar.gz.sig"
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-${{ matrix.label }}
+          path: out/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows (x64)
+    needs: verifier
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Obturo1648/obturo-photo-studio-pro
+          token: ${{ secrets.SOURCE_TOKEN }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - name: Numéro de version
+        shell: bash
+        run: |
+          node -e '
+          const fs=require("fs"),v=process.env.VERSION,f="src-tauri/tauri.conf.json";
+          const c=JSON.parse(fs.readFileSync(f,"utf8")); c.version=v;
+          for (const w of (c.app.windows||[])) if (w.title) w.title=w.title.replace(/\d+\.\d+\.\d+/,v);
+          fs.writeFileSync(f,JSON.stringify(c,null,2)+"\n");'
+      - name: Compilation
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: ./tools/build-windows.ps1
+      - name: Rassembler les fichiers
+        shell: bash
+        run: |
+          set -euo pipefail
+          B=src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis
+          mkdir -p out
+          X=$(ls "$B"/*-setup.exe | head -1)
+          cp "$X" "out/OBTURO-$VERSION-windows-x64-setup.exe"
+          cp "$X.sig" "out/OBTURO-$VERSION-windows-x64-setup.exe.sig"
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: out/*
+          if-no-files-found: error
+
+  publier:
+    name: Publier
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Manifeste pour WordPress
+        run: |
+          node -e '
+          const fs=require("fs"),v=process.env.VERSION;
+          const base="https://github.com/"+process.env.RELEASES_REPO+"/releases/download/v"+v+"/";
+          const need=n=>{ if(!fs.existsSync("dist/"+n)) throw new Error("Fichier manquant : "+n); return n; };
+          const sig=n=>fs.readFileSync("dist/"+need(n)+".sig","utf8").trim();
+          const mac=a=>"OBTURO-"+v+"-mac-"+a+".app.tar.gz", win="OBTURO-"+v+"-windows-x64-setup.exe";
+          const m={ version:v, notes:"OBTURO Photo Studio Pro "+v, pub_date:new Date().toISOString().replace(/\.\d+Z$/,"Z"),
+            platforms:{
+              "darwin-aarch64":{ url:base+need(mac("arm64")), signature:sig(mac("arm64")) },
+              "darwin-x86_64":{ url:base+need(mac("intel")), signature:sig(mac("intel")) },
+              "windows-x86_64":{ url:base+need(win), signature:sig(win) } },
+            downloads:{
+              "Mac avec puce Apple (M1 et plus récents)": base+need("OBTURO-"+v+"-mac-arm64.dmg"),
+              "Mac avec processeur Intel": base+need("OBTURO-"+v+"-mac-intel.dmg"),
+              "windows": base+win } };
+          fs.writeFileSync("manifeste-wordpress.json", JSON.stringify(m,null,2));'
+          {
+            echo "## Manifeste à coller dans WordPress (OBTURO > Publier une version)"
+            echo '```json'
+            cat manifeste-wordpress.json
+            echo
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Publier les installateurs
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+        run: |
+          gh release create "v$VERSION" dist/*.dmg dist/*.app.tar.gz dist/*-setup.exe manifeste-wordpress.json \
+            --repo "$RELEASES_REPO" \
+            --title "OBTURO Photo Studio Pro $VERSION" \
+            --notes "Installateurs d'OBTURO Photo Studio Pro $VERSION pour macOS et Windows. Clé de licence et téléchargements : www.obturo.ch"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: manifeste-wordpress
+          path: manifeste-wordpress.json
