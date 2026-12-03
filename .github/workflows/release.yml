@@ -83,10 +83,53 @@ jobs:
           "$E/bin/python3" -m pip install --no-cache-dir --only-binary=:all: rawpy==0.25.1 Pillow==11.3.0 numpy==2.2.6
           rm -rf "$E/lib/python3.12/test" "$E/lib/python3.12/idlelib" "$E/lib/python3.12/turtledemo"
           "$E/bin/python3" -I -c 'import rawpy, numpy; from PIL import Image; Image.fromarray(numpy.zeros((2,2,3),dtype=numpy.uint8)).tobytes(); print("Moteur RAW OK", rawpy.__version__)'
+      - name: Signature Apple du moteur RAW
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          # Signe chaque binaire du moteur RAW (Python, rawpy, numpy...) avec le certificat Developer ID,
+          # sinon la validation Apple (notarisation) refuse l'application.
+          KC="$RUNNER_TEMP/obturo-moteur.keychain-db"
+          KP=$(uuidgen)
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KP" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KP" "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KP" "$KC" > /dev/null
+          ORIG=$(security list-keychains -d user | tr -d '"' | xargs)
+          security list-keychains -d user -s "$KC" $ORIG
+          ENT="$RUNNER_TEMP/python.entitlements"
+          printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' '<plist version="1.0"><dict>' '<key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>' '<key>com.apple.security.cs.disable-library-validation</key><true/>' '</dict></plist>' > "$ENT"
+          n=0
+          while IFS= read -r -d '' f; do
+            if file -b "$f" | grep -q "Mach-O"; then
+              if [ -x "$f" ] && file -b "$f" | grep -q "executable"; then
+                codesign --force --timestamp --options runtime --entitlements "$ENT" --keychain "$KC" --sign "$APPLE_SIGNING_IDENTITY" "$f"
+              else
+                codesign --force --timestamp --options runtime --keychain "$KC" --sign "$APPLE_SIGNING_IDENTITY" "$f"
+              fi
+              n=$((n+1))
+            fi
+          done < <(find src-tauri/raw-engine -type f -print0)
+          echo "Moteur RAW : $n fichiers signés"
+          src-tauri/raw-engine/bin/python3 -I -c 'import rawpy, numpy; from PIL import Image; print("Moteur RAW signé OK")'
+          security list-keychains -d user -s $ORIG
+          security delete-keychain "$KC"
       - name: Compilation
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           rustup target add ${{ matrix.target }}
           npx --yes @tauri-apps/cli@2 build --target ${{ matrix.target }} --bundles app,dmg
