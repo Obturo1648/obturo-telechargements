@@ -46,7 +46,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          # La version puce Apple est compilée sur un Mac Intel : les Mac arm64 de GitHub sont souvent indisponibles.
+          - runner: macos-15-intel
             target: aarch64-apple-darwin
             label: arm64
           - runner: macos-15-intel
@@ -73,16 +74,27 @@ jobs:
       - name: Moteur RAW (Python autonome + rawpy)
         run: |
           set -euo pipefail
-          uv python install 3.12.10
-          SRC=$(ls -d "$(uv python dir)"/cpython-3.12.10-macos-*-none | head -1)
+          if [ "${{ matrix.target }}" = "aarch64-apple-darwin" ]; then PYARCH=aarch64; else PYARCH=x86_64; fi
+          uv python install "cpython-3.12.10-macos-$PYARCH-none"
+          SRC=$(ls -d "$(uv python dir)"/cpython-3.12.10-macos-$PYARCH-none | head -1)
           E=src-tauri/raw-engine
           rm -rf "$E"
           cp -R "$SRC" "$E"
           find "$E" -name EXTERNALLY-MANAGED -delete
-          "$E/bin/python3" -m ensurepip --upgrade || true
-          "$E/bin/python3" -m pip install --no-cache-dir --only-binary=:all: rawpy==0.25.1 Pillow==11.3.0 numpy==2.2.6
+          if [ "$PYARCH" = "$(uname -m)" ]; then
+            "$E/bin/python3" -m ensurepip --upgrade || true
+            "$E/bin/python3" -m pip install --no-cache-dir --only-binary=:all: rawpy==0.25.1 Pillow==11.3.0 numpy==2.2.6
+          else
+            uv pip install --python-platform aarch64-apple-darwin --python-version 3.12 --target "$E/lib/python3.12/site-packages" --only-binary :all: rawpy==0.25.1 Pillow==11.3.0 numpy==2.2.6
+          fi
           rm -rf "$E/lib/python3.12/test" "$E/lib/python3.12/idlelib" "$E/lib/python3.12/turtledemo"
-          "$E/bin/python3" -I -c 'import rawpy, numpy; from PIL import Image; Image.fromarray(numpy.zeros((2,2,3),dtype=numpy.uint8)).tobytes(); print("Moteur RAW OK", rawpy.__version__)'
+          if [ "$PYARCH" = "$(uname -m)" ]; then
+            "$E/bin/python3" -I -c 'import rawpy, numpy; from PIL import Image; Image.fromarray(numpy.zeros((2,2,3),dtype=numpy.uint8)).tobytes(); print("Moteur RAW OK", rawpy.__version__)'
+          else
+            ls "$E/lib/python3.12/site-packages" | grep -E "^(rawpy|numpy|PIL)$"
+            file "$E/bin/python3.12"
+            file "$E/bin/python3.12" | grep -q arm64
+          fi
       - name: Signature Apple du moteur RAW
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -117,7 +129,11 @@ jobs:
             fi
           done < <(find src-tauri/raw-engine -type f -print0)
           echo "Moteur RAW : $n fichiers signés"
-          src-tauri/raw-engine/bin/python3 -I -c 'import rawpy, numpy; from PIL import Image; print("Moteur RAW signé OK")'
+          if [ "${{ matrix.target }}" = "x86_64-apple-darwin" ]; then
+            src-tauri/raw-engine/bin/python3 -I -c 'import rawpy, numpy; from PIL import Image; print("Moteur RAW signé OK")'
+          else
+            codesign --verify --strict src-tauri/raw-engine/bin/python3.12 && echo "Moteur RAW signé OK (puce Apple, vérifié sans l'exécuter)"
+          fi
           security list-keychains -d user -s $ORIG
           security delete-keychain "$KC"
       - name: Compilation
