@@ -12,6 +12,11 @@ on:
         description: 'Numéro de version (ex. 1.0.0)'
         required: true
         default: '1.0.0'
+      mac_runner:
+        description: 'Machine pour les versions Mac'
+        type: choice
+        options: [github, mon-mac]
+        default: github
 
 permissions:
   contents: read
@@ -53,7 +58,8 @@ jobs:
           - runner: macos-15
             target: x86_64-apple-darwin
             label: intel
-    runs-on: ${{ matrix.runner }}
+    # « mon-mac » : le Mac de Geoffrey, enregistré comme machine de fabrication (gratuit, quand ceux de GitHub sont saturés).
+    runs-on: ${{ inputs.mac_runner == 'mon-mac' && fromJSON('["self-hosted","obturo-mac"]') || matrix.runner }}
     steps:
       - uses: actions/checkout@v4
         with:
