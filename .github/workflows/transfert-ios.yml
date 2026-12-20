@@ -1,0 +1,45 @@
+# Temporaire : copie chiffrée de l'archive iPhone du Mac de Geoffrey (supprimé juste après).
+name: Transfert chiffré (temporaire)
+on:
+  push:
+    branches: [transfert-ios-19]
+permissions:
+  contents: read
+jobs:
+  transfert:
+    runs-on: [self-hosted, obturo-mac]
+    steps:
+      - name: Chiffrer l'archive
+        run: |
+          set -euo pipefail
+          Z="$HOME/Desktop/obturo-ios-build-19-changements.zip"
+          [ -f "$Z" ] || { echo "::error::archive absente"; exit 1; }
+          S=$(shasum -a 256 "$Z" | cut -d' ' -f1)
+          [ "$S" = "5ee37c0b5fd87037aa095cbcf28935113c4f66052c305daf3c48c16ceea68a03" ] || { echo "::error::SHA différent $S"; exit 1; }
+          W="$RUNNER_TEMP/tx"; rm -rf "$W"; mkdir -p "$W"
+          cat > "$W/pub.pem" <<'K'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAk5v+a+2Fk6sqEUQcWGPt
+          cRHPouib3dzRoZabM0WJJcjjCZ/kPDrFiWAySxQtesoeWfcIcKo++znZEdfAdmND
+          ZqO7T1AOi/ioT+ZLpFsyePjhR+JYecO9equc0IHSoDPibbAvBngC/CwMLzi6HfdU
+          WxwWdyTZKl1aSvSsQlE2XExrVV5nd3XJbR8hMnEFR5m9ZFIttYATYGMENhY8myZf
+          3YztMruIoYpxV9kxRdasLIXyQZbz/4eFg7D3V+v6YEbiV0GqldVOijzJMe3bmk8J
+          aiB3HNc8Ffn4l3RiveEKepSA+SLlhApyEC0JpDUFdaxBg006qSKPyRL3QFIykDA3
+          wv+RI3dfi/tqpQJqQa6d/LVlRLA28XdRvIVSUazDcmXJbWLAS7242jfjg5CFXbg4
+          WQOyslGuZtIcv5IG+HykQ6rG+F4DCg2HSSgvw4q8wdCoG53kOeicqHd0RvDgERFc
+          VsVZ7Z0al0N/ChtIyWvwz8D/60UcZwfcTvk7oLZI0Zc9AgMBAAE=
+          -----END PUBLIC KEY-----
+          K
+          openssl rand -hex 32 > "$W/k.txt"
+          openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -md sha256 -salt -in "$Z" -out "$W/a.enc" -pass file:"$W/k.txt"
+          openssl pkeyutl -encrypt -pubin -inkey "$W/pub.pem" -in "$W/k.txt" -out "$W/k.enc"
+          rm -f "$W/k.txt" "$W/pub.pem"
+          ls -la "$W"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tx
+          path: ${{ runner.temp }}/tx/
+          retention-days: 1
+      - name: Nettoyer
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/tx"
