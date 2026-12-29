@@ -33,6 +33,10 @@ env:
   ARTIFACT_SIGNING_ENDPOINT: https://swn.codesigning.azure.net
   ARTIFACT_SIGNING_ACCOUNT: obturo
   ARTIFACT_SIGNING_PROFILE: obturo-public
+  # Identifiants publics (pas des secrets) de l'application Microsoft « obturo-github-signature ».
+  AZURE_CLIENT_ID: d9234327-f536-4af3-8a54-a1b87f77bf51
+  AZURE_TENANT_ID: 43a84342-d05f-4a53-b669-62676936e0dc
+  AZURE_SUBSCRIPTION_ID: 001ed5a6-2f7e-4a13-864d-d6fec71752c9
   OBTURO_UPDATE_PUBKEY: dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDAwQjNFNUNGQzc1NUZEMTUKUldRVi9WWEh6K1d6QUp6bzhiYWhXQm5SNGY2Y3lkaS9KUEZMRW5JUW4rcWlWdmI1MGs5aWMxOU0K
 
 jobs:
@@ -186,6 +190,10 @@ jobs:
 
   windows:
     name: Windows (x64)
+    environment: signature-windows
+    permissions:
+      contents: read
+      id-token: write
     needs: verifier
     runs-on: windows-2022
     steps:
@@ -209,41 +217,54 @@ jobs:
           const c=JSON.parse(fs.readFileSync(f,"utf8")); c.version=v;
           for (const w of (c.app.windows||[])) if (w.title) w.title=w.title.replace(/\d+\.\d+\.\d+/,v);
           fs.writeFileSync(f,JSON.stringify(c,null,2)+"\n");'
+      # Connexion à Microsoft sans mot de passe : GitHub prouve son identité (OIDC) à l'application
+      # « obturo-github-signature », qui a le rôle « Artifact Signing Certificate Profile Signer ».
+      - name: Connexion à Microsoft (signature)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
       - name: Préparer la signature Windows
-        shell: bash
-        env:
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          ESSAI: ${{ inputs.essai_windows }}
+        shell: pwsh
         run: |
-          set -euo pipefail
-          if [ -z "$AZURE_CLIENT_ID" ] || [ -z "$AZURE_CLIENT_SECRET" ] || [ -z "$AZURE_TENANT_ID" ]; then
-            if [ "$ESSAI" = "true" ]; then
-              echo "::error::Secrets AZURE_CLIENT_ID, AZURE_CLIENT_SECRET ou AZURE_TENANT_ID manquants : impossible de signer l'installateur Windows"
-              exit 1
-            fi
-            echo "::warning::Secrets Azure absents : l'installateur Windows ne sera PAS signé"
-            exit 0
-          fi
-          cargo install artifact-signing-cli --version 0.12.0 --locked
-          # Tauri signe l'application, l'installateur et le désinstalleur avec cette commande,
-          # avant de calculer la signature des mises à jour (.sig).
+          $ErrorActionPreference = 'Stop'
+          $d = Join-Path $env:RUNNER_TEMP 'signature'
+          New-Item -ItemType Directory -Force -Path $d | Out-Null
+          # Client officiel de Microsoft pour signtool
+          Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/Microsoft.ArtifactSigning.Client/1.0.146' -OutFile "$d/client.zip"
+          Expand-Archive -Path "$d/client.zip" -DestinationPath "$d/client" -Force
+          $dlib = Get-ChildItem -Path "$d/client" -Recurse -Filter 'Azure.CodeSigning.Dlib.dll' | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+          if (-not $dlib) { throw 'Azure.CodeSigning.Dlib.dll introuvable' }
+          $signtool = Get-ChildItem -Path 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter signtool.exe | Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw 'signtool.exe introuvable' }
+          Write-Host "signtool : $($signtool.FullName)"
+          $meta = @{
+            Endpoint = $env:ARTIFACT_SIGNING_ENDPOINT
+            CodeSigningAccountName = $env:ARTIFACT_SIGNING_ACCOUNT
+            CertificateProfileName = $env:ARTIFACT_SIGNING_PROFILE
+            ExcludeCredentials = @('ManagedIdentityCredential','EnvironmentCredential','WorkloadIdentityCredential','SharedTokenCacheCredential','VisualStudioCredential','VisualStudioCodeCredential','AzurePowerShellCredential','AzureDeveloperCliCredential','InteractiveBrowserCredential')
+          }
+          $meta | ConvertTo-Json | Set-Content -Path "$d/metadata.json" -Encoding utf8
+          # Script appelé par Tauri pour chaque fichier : application, installateur, désinstalleur
+          # (avant le calcul de la signature des mises à jour .sig).
+          @"
+          param([string]`$f)
+          & '$($signtool.FullName)' sign /v /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /dlib '$($dlib.FullName)' /dmdf '$d\metadata.json' /d 'OBTURO Photo Studio Pro' `$f
+          exit `$LASTEXITCODE
+          "@ | Set-Content -Path "$d/signer.ps1" -Encoding utf8
+          $env:SIGN_SCRIPT = "$d\signer.ps1"
           node -e '
-          const fs=require("fs"),f="src-tauri/tauri.conf.json",e=process.env;
+          const fs=require("fs"),f="src-tauri/tauri.conf.json";
           const c=JSON.parse(fs.readFileSync(f,"utf8"));
-          c.bundle.windows=Object.assign({},c.bundle.windows,{ signCommand:{ cmd:"artifact-signing-cli",
-            args:["-e",e.ARTIFACT_SIGNING_ENDPOINT,"-a",e.ARTIFACT_SIGNING_ACCOUNT,"-c",e.ARTIFACT_SIGNING_PROFILE,"-d","OBTURO Photo Studio Pro","%1"] } });
+          c.bundle.windows=Object.assign({},c.bundle.windows,{ signCommand:{ cmd:"pwsh", args:["-NoProfile","-File",process.env.SIGN_SCRIPT,"%1"] } });
           fs.writeFileSync(f,JSON.stringify(c,null,2)+"\n");'
-          echo "SIGNER_WINDOWS=1" >> "$GITHUB_ENV"
+          if ($LASTEXITCODE) { throw 'tauri.conf.json non modifié' }
       - name: Compilation
         shell: pwsh
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         run: ./tools/build-windows.ps1
       - name: Rassembler les fichiers
         shell: bash
@@ -256,7 +277,6 @@ jobs:
           cp "$X.sig" "out/OBTURO-$VERSION-windows-x64-setup.exe.sig"
           ls -la out
       - name: Vérifier la signature Windows
-        if: ${{ env.SIGNER_WINDOWS == '1' }}
         shell: pwsh
         run: |
           $f = "out/OBTURO-$env:VERSION-windows-x64-setup.exe"
