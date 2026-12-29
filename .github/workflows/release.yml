@@ -17,6 +17,10 @@ on:
         type: choice
         options: [github, mon-mac]
         default: github
+      essai_windows:
+        description: 'Essai : fabriquer seulement l’installateur Windows signé, sans rien publier'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,6 +29,10 @@ env:
   VERSION: ${{ inputs.version }}
   RELEASES_REPO: Obturo1648/obturo-telechargements
   # Clé publique de vérification des mises à jour (pas secrète).
+  # Signature Windows (Microsoft Artifact Signing, compte « obturo », Suisse Nord).
+  ARTIFACT_SIGNING_ENDPOINT: https://swn.codesigning.azure.net
+  ARTIFACT_SIGNING_ACCOUNT: obturo
+  ARTIFACT_SIGNING_PROFILE: obturo-public
   OBTURO_UPDATE_PUBKEY: dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDAwQjNFNUNGQzc1NUZEMTUKUldRVi9WWEh6K1d6QUp6bzhiYWhXQm5SNGY2Y3lkaS9KUEZMRW5JUW4rcWlWdmI1MGs5aWMxOU0K
 
 jobs:
@@ -47,6 +55,7 @@ jobs:
   macos:
     name: Mac (${{ matrix.label }})
     needs: verifier
+    if: ${{ !inputs.essai_windows }}
     strategy:
       fail-fast: false
       matrix:
@@ -200,11 +209,41 @@ jobs:
           const c=JSON.parse(fs.readFileSync(f,"utf8")); c.version=v;
           for (const w of (c.app.windows||[])) if (w.title) w.title=w.title.replace(/\d+\.\d+\.\d+/,v);
           fs.writeFileSync(f,JSON.stringify(c,null,2)+"\n");'
+      - name: Préparer la signature Windows
+        shell: bash
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          ESSAI: ${{ inputs.essai_windows }}
+        run: |
+          set -euo pipefail
+          if [ -z "$AZURE_CLIENT_ID" ] || [ -z "$AZURE_CLIENT_SECRET" ] || [ -z "$AZURE_TENANT_ID" ]; then
+            if [ "$ESSAI" = "true" ]; then
+              echo "::error::Secrets AZURE_CLIENT_ID, AZURE_CLIENT_SECRET ou AZURE_TENANT_ID manquants : impossible de signer l'installateur Windows"
+              exit 1
+            fi
+            echo "::warning::Secrets Azure absents : l'installateur Windows ne sera PAS signé"
+            exit 0
+          fi
+          cargo install artifact-signing-cli --version 0.12.0 --locked
+          # Tauri signe l'application, l'installateur et le désinstalleur avec cette commande,
+          # avant de calculer la signature des mises à jour (.sig).
+          node -e '
+          const fs=require("fs"),f="src-tauri/tauri.conf.json",e=process.env;
+          const c=JSON.parse(fs.readFileSync(f,"utf8"));
+          c.bundle.windows=Object.assign({},c.bundle.windows,{ signCommand:{ cmd:"artifact-signing-cli",
+            args:["-e",e.ARTIFACT_SIGNING_ENDPOINT,"-a",e.ARTIFACT_SIGNING_ACCOUNT,"-c",e.ARTIFACT_SIGNING_PROFILE,"-d","OBTURO Photo Studio Pro","%1"] } });
+          fs.writeFileSync(f,JSON.stringify(c,null,2)+"\n");'
+          echo "SIGNER_WINDOWS=1" >> "$GITHUB_ENV"
       - name: Compilation
         shell: pwsh
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         run: ./tools/build-windows.ps1
       - name: Rassembler les fichiers
         shell: bash
@@ -216,6 +255,16 @@ jobs:
           cp "$X" "out/OBTURO-$VERSION-windows-x64-setup.exe"
           cp "$X.sig" "out/OBTURO-$VERSION-windows-x64-setup.exe.sig"
           ls -la out
+      - name: Vérifier la signature Windows
+        if: ${{ env.SIGNER_WINDOWS == '1' }}
+        shell: pwsh
+        run: |
+          $f = "out/OBTURO-$env:VERSION-windows-x64-setup.exe"
+          $s = Get-AuthenticodeSignature -FilePath $f
+          Write-Host "Statut : $($s.Status)"
+          Write-Host "Signé par : $($s.SignerCertificate.Subject)"
+          if ($s.Status -ne 'Valid') { throw "L'installateur Windows n'est pas signé correctement ($($s.Status))." }
+          "### Installateur Windows signé`n$($s.SignerCertificate.Subject)" >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64
@@ -225,6 +274,7 @@ jobs:
   publier:
     name: Publier
     needs: [macos, windows]
+    if: ${{ !inputs.essai_windows }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
