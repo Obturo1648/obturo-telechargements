@@ -27,6 +27,11 @@ on:
         type: boolean
         default: false
 
+      sortir_du_brouillon:
+        description: 'Seulement : rendre publique la version déjà fabriquée (accord écrit de Geoffrey)'
+        type: boolean
+        default: false
+
 permissions:
   contents: read
 
@@ -64,7 +69,7 @@ jobs:
   macos:
     name: Mac (${{ matrix.label }})
     needs: verifier
-    if: ${{ !inputs.essai_windows }}
+    if: ${{ !inputs.essai_windows && !inputs.sortir_du_brouillon }}
     strategy:
       fail-fast: false
       matrix:
@@ -235,6 +240,7 @@ jobs:
       contents: read
       id-token: write
     needs: verifier
+    if: ${{ !inputs.sortir_du_brouillon }}
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -342,7 +348,7 @@ jobs:
   publier:
     name: Publier
     needs: [macos, windows]
-    if: ${{ !inputs.essai_windows }}
+    if: ${{ !inputs.essai_windows && !inputs.sortir_du_brouillon }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -378,6 +384,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.SOURCE_TOKEN }}
         run: |
+          # Une fabrication refaite remplace son propre brouillon ; une version déjà publique n'est jamais touchée.
+          for old in $(gh api "repos/$RELEASES_REPO/releases?per_page=30" --jq ".[] | select(.draft and .tag_name == \"v$VERSION\") | .id"); do gh api -X DELETE "repos/$RELEASES_REPO/releases/$old"; echo "Ancien brouillon $old remplacé"; done
           gh release create "v$VERSION" --draft dist/*.dmg dist/*.app.tar.gz dist/*-setup.exe manifeste-wordpress.json \
             --repo "$RELEASES_REPO" \
             --title "OBTURO Photo Studio Pro $VERSION" \
@@ -423,3 +431,19 @@ jobs:
           pose bruit-1 obturo-bruit-1.onnx "OBTURO : réduction du bruit"
           pose recherche-1 obturo-recherche-1.bin "OBTURO : recherche par phrase"
           pose modeles-1 obturo-sujet-1.onnx "OBTURO : sélection du sujet"
+
+  sortir:
+    name: Rendre publique
+    needs: verifier
+    if: ${{ inputs.sortir_du_brouillon }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sortir du brouillon
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+        run: |
+          set -euo pipefail
+          ids=$(gh api "repos/$RELEASES_REPO/releases?per_page=30" --jq ".[] | select(.draft and .tag_name == \"v$VERSION\") | .id")
+          [ "$(echo "$ids" | wc -w)" = 1 ] || { echo "::error::Il faut un seul brouillon v$VERSION"; exit 1; }
+          gh api -X PATCH "repos/$RELEASES_REPO/releases/$ids" -F draft=false -F prerelease=false -f make_latest=true --jq '.html_url'
+          [ "$(gh api "repos/$RELEASES_REPO/releases/latest" --jq .tag_name)" = "v$VERSION" ]
