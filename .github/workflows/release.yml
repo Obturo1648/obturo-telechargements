@@ -77,6 +77,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Obturo1648/obturo-photo-studio-pro
+          ref: a5e61b27256497b615c60259baf7d0f7a7dacd9e
           token: ${{ secrets.SOURCE_TOKEN }}
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -200,6 +201,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Obturo1648/obturo-photo-studio-pro
+          ref: a5e61b27256497b615c60259baf7d0f7a7dacd9e
           token: ${{ secrets.SOURCE_TOKEN }}
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -330,7 +332,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.SOURCE_TOKEN }}
         run: |
-          gh release create "v$VERSION" dist/*.dmg dist/*.app.tar.gz dist/*-setup.exe manifeste-wordpress.json \
+          gh release create "v$VERSION" --draft dist/*.dmg dist/*.app.tar.gz dist/*-setup.exe manifeste-wordpress.json \
             --repo "$RELEASES_REPO" \
             --title "OBTURO Photo Studio Pro $VERSION" \
             --notes "Installateurs d'OBTURO Photo Studio Pro $VERSION pour macOS et Windows. Clé de licence et téléchargements : www.obturo.ch"
