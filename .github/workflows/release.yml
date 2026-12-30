@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Obturo1648/obturo-photo-studio-pro
-          ref: 27ea5df03a0af7b1a77b1b246f433c2b9b66da4f
+          ref: 94c1c6ddfb5450479d890525417fe848e72173f6
           path: essai-1-8-0/src18
           token: ${{ secrets.SOURCE_TOKEN }}
           persist-credentials: false
