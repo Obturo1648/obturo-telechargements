@@ -22,6 +22,11 @@ on:
         type: boolean
         default: false
 
+      modeles:
+        description: 'Mettre aussi en ligne les fichiers d’IA téléchargés par le logiciel (accord écrit de Geoffrey)'
+        type: boolean
+        default: false
+
 permissions:
   contents: read
 
@@ -380,3 +385,40 @@ jobs:
         with:
           name: manifeste-wordpress
           path: manifeste-wordpress.json
+
+  # Fichiers téléchargés par le logiciel à la première utilisation. En « pre-release » : la dernière version reste la dernière.
+  modeles:
+    name: Fichiers d'IA
+    needs: verifier
+    if: ${{ inputs.modeles }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Obturo1648/obturo-photo-studio-pro
+          ref: 92815e2aea6aafb530709e369e9d150ce3f80811
+          token: ${{ secrets.SOURCE_TOKEN }}
+          persist-credentials: false
+          path: modeles
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: ici
+      - name: Contrôle et mise en ligne
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd modeles
+          cat obturo-recherche-1.bin.1 obturo-recherche-1.bin.2 obturo-recherche-1.bin.3 > obturo-recherche-1.bin
+          sha256sum -c EMPREINTES
+          cp ../ici/licences-modeles.txt .
+          pose() {
+            if gh release view "$1" --repo "$RELEASES_REPO" >/dev/null 2>&1; then echo "$1 existe déjà : rien n'est remplacé"; else
+              gh release create "$1" "$2" licences-modeles.txt --prerelease --latest=false --repo "$RELEASES_REPO" --title "$3" --notes "Fichier utilisé par OBTURO Photo Studio Pro, téléchargé par le logiciel. Le calcul se fait sur votre ordinateur."; fi
+            curl -fsSL -o verif "https://github.com/$RELEASES_REPO/releases/download/$1/$2"
+            cmp verif "$2"; rm verif; echo "$1 : téléchargement public vérifié"
+          }
+          pose bruit-1 obturo-bruit-1.onnx "OBTURO : réduction du bruit"
+          pose recherche-1 obturo-recherche-1.bin "OBTURO : recherche par phrase"
+          pose modeles-1 obturo-sujet-1.onnx "OBTURO : sélection du sujet"
