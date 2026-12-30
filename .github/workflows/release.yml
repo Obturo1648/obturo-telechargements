@@ -82,7 +82,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Obturo1648/obturo-photo-studio-pro
-          ref: da0ce84a18e19da982edae819364b6c8f5f80459
+          ref: 986b2e298ff2df602365a12fcc50dcf420d490fa
           token: ${{ secrets.SOURCE_TOKEN }}
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -240,7 +240,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Obturo1648/obturo-photo-studio-pro
-          ref: da0ce84a18e19da982edae819364b6c8f5f80459
+          ref: 986b2e298ff2df602365a12fcc50dcf420d490fa
           token: ${{ secrets.SOURCE_TOKEN }}
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -313,6 +313,7 @@ jobs:
           $x = Get-ChildItem src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe | Select-Object -First 1
           $list = & 7z l $x.FullName | Out-String
           foreach ($f in 'onnxruntime.dll','DirectML.dll') { if ($list -notmatch [regex]::Escape($f)) { throw "Installateur sans $f" } }
+          if ($list -match 'pi_heif|libheif|libde265') { throw 'Lecteur HEIC présent dans l''installateur Windows' }
       - name: Rassembler les fichiers
         shell: bash
         run: |
