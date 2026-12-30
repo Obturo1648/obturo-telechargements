@@ -1,340 +1,46 @@
 name: Publier une version OBTURO
 
-# Lancement manuel : onglet Actions > « Publier une version OBTURO » > Run workflow.
-# Ce flux tourne dans le dépôt public (Mac GitHub disponibles) et récupère le code dans le dépôt privé.
-# Compile Mac (puce Apple + Intel) et Windows, signe les mises à jour,
-# publie les installateurs dans le dépôt public et prépare le manifeste pour WordPress.
+# Branche d'essai SEULEMENT : dépose le code sur le Mac de fabrication, puis s'arrête.
+# Rien n'est compilé, signé ni publié. Aucun fichier n'est joint ni affiché. Le flux de publication est sur la branche main.
 
 on:
   workflow_dispatch:
-    inputs:
-      version:
-        description: 'Numéro de version (ex. 1.0.0)'
-        required: true
-        default: '1.0.0'
-      mac_runner:
-        description: 'Machine pour les versions Mac'
-        type: choice
-        options: [github, mon-mac]
-        default: github
-      essai_windows:
-        description: 'Essai : fabriquer seulement l’installateur Windows signé, sans rien publier'
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
-env:
-  VERSION: ${{ inputs.version }}
-  RELEASES_REPO: Obturo1648/obturo-telechargements
-  # Clé publique de vérification des mises à jour (pas secrète).
-  # Signature Windows (Microsoft Artifact Signing, compte « obturo », Suisse Nord).
-  ARTIFACT_SIGNING_ENDPOINT: https://swn.codesigning.azure.net
-  ARTIFACT_SIGNING_ACCOUNT: obturo
-  ARTIFACT_SIGNING_PROFILE: obturo-public
-  # Identifiants publics (pas des secrets) de l'application Microsoft « obturo-github-signature ».
-  AZURE_CLIENT_ID: d9234327-f536-4af3-8a54-a1b87f77bf51
-  AZURE_TENANT_ID: 43a84342-d05f-4a53-b669-62676936e0dc
-  AZURE_SUBSCRIPTION_ID: 001ed5a6-2f7e-4a13-864d-d6fec71752c9
-  OBTURO_UPDATE_PUBKEY: dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDAwQjNFNUNGQzc1NUZEMTUKUldRVi9WWEh6K1d6QUp6bzhiYWhXQm5SNGY2Y3lkaS9KUEZMRW5JUW4rcWlWdmI1MGs5aWMxOU0K
-
 jobs:
-  verifier:
-    name: Vérifications
-    runs-on: ubuntu-latest
-    steps:
-      - name: Numéro de version et secrets
-        env:
-          K: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          P: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          T: ${{ secrets.SOURCE_TOKEN }}
-        run: |
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Numéro de version invalide : $VERSION"; exit 1; }
-          [ -n "$K" ] || { echo "::error::Secret TAURI_SIGNING_PRIVATE_KEY manquant"; exit 1; }
-          [ -n "$P" ] || { echo "::error::Secret TAURI_SIGNING_PRIVATE_KEY_PASSWORD manquant"; exit 1; }
-          [ -n "$T" ] || { echo "::error::Secret SOURCE_TOKEN manquant (lancer « Préparer la compilation publique » dans le dépôt privé)"; exit 1; }
-          echo "OK"
-
-  macos:
-    name: Mac (${{ matrix.label }})
-    needs: verifier
-    if: ${{ !inputs.essai_windows }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Les deux versions Mac sont compilées sur un Mac à puce Apple (les Mac Intel de GitHub sont souvent saturés).
-          - runner: macos-15
-            target: aarch64-apple-darwin
-            label: arm64
-          - runner: macos-15
-            target: x86_64-apple-darwin
-            label: intel
-    # « mon-mac » : le Mac de Geoffrey, enregistré comme machine de fabrication (gratuit, quand ceux de GitHub sont saturés).
-    runs-on: ${{ inputs.mac_runner == 'mon-mac' && fromJSON('["self-hosted","obturo-mac"]') || matrix.runner }}
+  deposer:
+    name: Déposer le code de l'essai
+    runs-on: [self-hosted, obturo-mac]
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           repository: Obturo1648/obturo-photo-studio-pro
+          ref: 6aa92f0a56b00489f7116d3049f63b0f14f2b22f
+          path: essai-1-8-0/src16
           token: ${{ secrets.SOURCE_TOKEN }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - uses: astral-sh/setup-uv@v6
-      - name: Numéro de version
-        run: |
-          node -e '
-          const fs=require("fs"),v=process.env.VERSION,f="src-tauri/tauri.conf.json";
-          const c=JSON.parse(fs.readFileSync(f,"utf8")); c.version=v;
-          for (const w of (c.app.windows||[])) if (w.title) w.title=w.title.replace(/\d+\.\d+\.\d+/,v);
-          fs.writeFileSync(f,JSON.stringify(c,null,2)+"\n");'
-      - name: Moteur RAW (Python autonome + rawpy)
-        run: |
-          set -euo pipefail
-          if [ "${{ matrix.target }}" = "aarch64-apple-darwin" ]; then PYARCH=aarch64; else PYARCH=x86_64; fi
-          HOSTARCH=$(uname -m | sed 's/arm64/aarch64/')
-          uv python install "cpython-3.12.10-macos-$PYARCH-none"
-          SRC=$(ls -d "$(uv python dir)"/cpython-3.12.10-macos-$PYARCH-none | head -1)
-          E=src-tauri/raw-engine
-          rm -rf "$E"
-          cp -R "$SRC" "$E"
-          find "$E" -name EXTERNALLY-MANAGED -delete
-          if [ "$PYARCH" = "$HOSTARCH" ]; then
-            "$E/bin/python3" -m ensurepip --upgrade || true
-            "$E/bin/python3" -m pip install --no-cache-dir --only-binary=:all: rawpy==0.25.1 Pillow==11.3.0 numpy==2.2.6 tifffile==2025.6.11
-          else
-            # uv a besoin d'un Python exécutable sur ce Mac pour préparer l'installation des paquets de l'autre architecture.
-            uv python install cpython-3.12.10-macos-$HOSTARCH-none
-            HOSTPY=$(uv python find cpython-3.12.10-macos-$HOSTARCH-none)
-            uv pip install --python "$HOSTPY" --python-platform $PYARCH-apple-darwin --python-version 3.12 --target "$E/lib/python3.12/site-packages" --only-binary :all: rawpy==0.25.1 Pillow==11.3.0 numpy==2.2.6 tifffile==2025.6.11
-          fi
-          rm -rf "$E/lib/python3.12/test" "$E/lib/python3.12/idlelib" "$E/lib/python3.12/turtledemo"
-          if [ "$PYARCH" = "$HOSTARCH" ]; then
-            "$E/bin/python3" -I -c 'import rawpy, numpy, tifffile; from PIL import Image; Image.fromarray(numpy.zeros((2,2,3),dtype=numpy.uint8)).tobytes(); print("Moteur RAW OK", rawpy.__version__)'
-          else
-            ls "$E/lib/python3.12/site-packages" | grep -E "^(rawpy|numpy|PIL|tifffile)$"
-            file "$E/bin/python3.12"
-            file "$E/bin/python3.12" | grep -q "$(echo $PYARCH | sed 's/aarch64/arm64/')"
-          fi
-      - name: Signature Apple du moteur RAW
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-        run: |
-          set -euo pipefail
-          # Signe chaque binaire du moteur RAW (Python, rawpy, numpy...) avec le certificat Developer ID,
-          # sinon la validation Apple (notarisation) refuse l'application.
-          KC="$RUNNER_TEMP/obturo-moteur.keychain-db"
-          KP=$(uuidgen)
-          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security create-keychain -p "$KP" "$KC"
-          security set-keychain-settings -lut 21600 "$KC"
-          security unlock-keychain -p "$KP" "$KC"
-          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          rm -f "$RUNNER_TEMP/cert.p12"
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KP" "$KC" > /dev/null
-          ORIG=$(security list-keychains -d user | tr -d '"' | xargs)
-          security list-keychains -d user -s "$KC" $ORIG
-          ENT="$RUNNER_TEMP/python.entitlements"
-          printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' '<plist version="1.0"><dict>' '<key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>' '<key>com.apple.security.cs.disable-library-validation</key><true/>' '</dict></plist>' > "$ENT"
-          n=0
-          while IFS= read -r -d '' f; do
-            if file -b "$f" | grep -q "Mach-O"; then
-              if [ -x "$f" ] && file -b "$f" | grep -q "executable"; then
-                codesign --force --timestamp --options runtime --entitlements "$ENT" --keychain "$KC" --sign "$APPLE_SIGNING_IDENTITY" "$f"
-              else
-                codesign --force --timestamp --options runtime --keychain "$KC" --sign "$APPLE_SIGNING_IDENTITY" "$f"
-              fi
-              n=$((n+1))
-            fi
-          done < <(find src-tauri/raw-engine -type f -print0)
-          echo "Moteur RAW : $n fichiers signés"
-          if [ "${{ matrix.target }}" = "aarch64-apple-darwin" ]; then
-            src-tauri/raw-engine/bin/python3 -I -c 'import rawpy, numpy, tifffile; from PIL import Image; print("Moteur RAW signé OK")'
-          else
-            codesign --verify --strict src-tauri/raw-engine/bin/python3.12 && echo "Moteur RAW signé OK (Intel, vérifié sans l'exécuter)"
-          fi
-          security list-keychains -d user -s $ORIG
-          security delete-keychain "$KC"
-      - name: Compilation
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          rustup target add ${{ matrix.target }}
-          npx --yes @tauri-apps/cli@2 build --target ${{ matrix.target }} --bundles app,dmg
-      - name: Rassembler les fichiers
-        run: |
-          set -euo pipefail
-          B=src-tauri/target/${{ matrix.target }}/release/bundle
-          mkdir -p out
-          cp "$(ls "$B"/dmg/*.dmg | head -1)" "out/OBTURO-$VERSION-mac-${{ matrix.label }}.dmg"
-          T=$(ls "$B"/macos/*.app.tar.gz | head -1)
-          cp "$T" "out/OBTURO-$VERSION-mac-${{ matrix.label }}.app.tar.gz"
-          cp "$T.sig" "out/OBTURO-$VERSION-mac-${{ matrix.label }}.app.tar.gz.sig"
-          ls -la out
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mac-${{ matrix.label }}
-          path: out/*
-          if-no-files-found: error
-
-  windows:
-    name: Windows (x64)
-    environment: signature-windows
-    permissions:
-      contents: read
-      id-token: write
-    needs: verifier
-    runs-on: windows-2022
-    steps:
+          show-progress: false
       - uses: actions/checkout@v4
         with:
           repository: Obturo1648/obturo-photo-studio-pro
+          ref: 3110a6219985636b6efbc239847c0d5da6a8b6ad
+          path: essai-1-8-0/src18
           token: ${{ secrets.SOURCE_TOKEN }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+          show-progress: false
+      - uses: actions/checkout@v4
         with:
-          node-version: '22'
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12.10'
-          architecture: x64
-      - name: Numéro de version
-        shell: bash
-        run: |
-          node -e '
-          const fs=require("fs"),v=process.env.VERSION,f="src-tauri/tauri.conf.json";
-          const c=JSON.parse(fs.readFileSync(f,"utf8")); c.version=v;
-          for (const w of (c.app.windows||[])) if (w.title) w.title=w.title.replace(/\d+\.\d+\.\d+/,v);
-          fs.writeFileSync(f,JSON.stringify(c,null,2)+"\n");'
-      # Connexion à Microsoft sans mot de passe : GitHub prouve son identité (OIDC) à l'application
-      # « obturo-github-signature », qui a le rôle « Artifact Signing Certificate Profile Signer ».
-      - name: Connexion à Microsoft (signature)
-        uses: azure/login@v2
-        with:
-          client-id: ${{ env.AZURE_CLIENT_ID }}
-          tenant-id: ${{ env.AZURE_TENANT_ID }}
-          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
-      - name: Préparer la signature Windows
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $d = Join-Path $env:RUNNER_TEMP 'signature'
-          New-Item -ItemType Directory -Force -Path $d | Out-Null
-          # Client officiel de Microsoft pour signtool
-          Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/Microsoft.ArtifactSigning.Client/1.0.146' -OutFile "$d/client.zip"
-          Expand-Archive -Path "$d/client.zip" -DestinationPath "$d/client" -Force
-          $dlib = Get-ChildItem -Path "$d/client" -Recurse -Filter 'Azure.CodeSigning.Dlib.dll' | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
-          if (-not $dlib) { throw 'Azure.CodeSigning.Dlib.dll introuvable' }
-          $signtool = Get-ChildItem -Path 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter signtool.exe | Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
-          if (-not $signtool) { throw 'signtool.exe introuvable' }
-          Write-Host "signtool : $($signtool.FullName)"
-          $meta = @{
-            Endpoint = $env:ARTIFACT_SIGNING_ENDPOINT
-            CodeSigningAccountName = $env:ARTIFACT_SIGNING_ACCOUNT
-            CertificateProfileName = $env:ARTIFACT_SIGNING_PROFILE
-            ExcludeCredentials = @('ManagedIdentityCredential','EnvironmentCredential','WorkloadIdentityCredential','SharedTokenCacheCredential','VisualStudioCredential','VisualStudioCodeCredential','AzurePowerShellCredential','AzureDeveloperCliCredential','InteractiveBrowserCredential')
-          }
-          $meta | ConvertTo-Json | Set-Content -Path "$d/metadata.json" -Encoding utf8
-          # Script appelé par Tauri pour chaque fichier : application, installateur, désinstalleur
-          # (avant le calcul de la signature des mises à jour .sig).
-          @"
-          param([string]`$f)
-          & '$($signtool.FullName)' sign /v /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /dlib '$($dlib.FullName)' /dmdf '$d\metadata.json' /d 'OBTURO Photo Studio Pro' `$f
-          exit `$LASTEXITCODE
-          "@ | Set-Content -Path "$d/signer.ps1" -Encoding utf8
-          $env:SIGN_SCRIPT = "$d\signer.ps1"
-          node -e '
-          const fs=require("fs"),f="src-tauri/tauri.conf.json";
-          const c=JSON.parse(fs.readFileSync(f,"utf8"));
-          c.bundle.windows=Object.assign({},c.bundle.windows,{ signCommand:{ cmd:"pwsh", args:["-NoProfile","-File",process.env.SIGN_SCRIPT,"%1"] } });
-          fs.writeFileSync(f,JSON.stringify(c,null,2)+"\n");'
-          if ($LASTEXITCODE) { throw 'tauri.conf.json non modifié' }
-      - name: Compilation
-        shell: pwsh
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: ./tools/build-windows.ps1
-      - name: Rassembler les fichiers
-        shell: bash
+          repository: Obturo1648/obturo-photo-studio-pro
+          ref: 92815e2aea6aafb530709e369e9d150ce3f80811
+          path: essai-1-8-0/modeles
+          token: ${{ secrets.SOURCE_TOKEN }}
+          persist-credentials: false
+          show-progress: false
+      - name: Contrôle
         run: |
           set -euo pipefail
-          B=src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis
-          mkdir -p out
-          X=$(ls "$B"/*-setup.exe | head -1)
-          cp "$X" "out/OBTURO-$VERSION-windows-x64-setup.exe"
-          cp "$X.sig" "out/OBTURO-$VERSION-windows-x64-setup.exe.sig"
-          ls -la out
-      - name: Vérifier la signature Windows
-        shell: pwsh
-        run: |
-          $f = "out/OBTURO-$env:VERSION-windows-x64-setup.exe"
-          $s = Get-AuthenticodeSignature -FilePath $f
-          Write-Host "Statut : $($s.Status)"
-          Write-Host "Signé par : $($s.SignerCertificate.Subject)"
-          if ($s.Status -ne 'Valid') { throw "L'installateur Windows n'est pas signé correctement ($($s.Status))." }
-          "### Installateur Windows signé`n$($s.SignerCertificate.Subject)" >> $env:GITHUB_STEP_SUMMARY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows-x64
-          path: out/*
-          if-no-files-found: error
-
-  publier:
-    name: Publier
-    needs: [macos, windows]
-    if: ${{ !inputs.essai_windows }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-      - name: Manifeste pour WordPress
-        run: |
-          node -e '
-          const fs=require("fs"),v=process.env.VERSION;
-          const base="https://github.com/"+process.env.RELEASES_REPO+"/releases/download/v"+v+"/";
-          const need=n=>{ if(!fs.existsSync("dist/"+n)) throw new Error("Fichier manquant : "+n); return n; };
-          const sig=n=>fs.readFileSync("dist/"+need(n)+".sig","utf8").trim();
-          const mac=a=>"OBTURO-"+v+"-mac-"+a+".app.tar.gz", win="OBTURO-"+v+"-windows-x64-setup.exe";
-          const m={ version:v, notes:"OBTURO Photo Studio Pro "+v, pub_date:new Date().toISOString().replace(/\.\d+Z$/,"Z"),
-            platforms:{
-              "darwin-aarch64":{ url:base+need(mac("arm64")), signature:sig(mac("arm64")) },
-              "darwin-x86_64":{ url:base+need(mac("intel")), signature:sig(mac("intel")) },
-              "windows-x86_64":{ url:base+need(win), signature:sig(win) } },
-            downloads:{
-              "Mac avec puce Apple (M1 et plus récents)": base+need("OBTURO-"+v+"-mac-arm64.dmg"),
-              "Mac avec processeur Intel": base+need("OBTURO-"+v+"-mac-intel.dmg"),
-              "windows": base+win } };
-          fs.writeFileSync("manifeste-wordpress.json", JSON.stringify(m,null,2));'
-          {
-            echo "## Manifeste à coller dans WordPress (OBTURO > Publier une version)"
-            echo '```json'
-            cat manifeste-wordpress.json
-            echo
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Publier les installateurs
-        env:
-          GH_TOKEN: ${{ secrets.SOURCE_TOKEN }}
-        run: |
-          gh release create "v$VERSION" dist/*.dmg dist/*.app.tar.gz dist/*-setup.exe manifeste-wordpress.json \
-            --repo "$RELEASES_REPO" \
-            --title "OBTURO Photo Studio Pro $VERSION" \
-            --notes "Installateurs d'OBTURO Photo Studio Pro $VERSION pour macOS et Windows. Clé de licence et téléchargements : www.obturo.ch"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: manifeste-wordpress
-          path: manifeste-wordpress.json
+          cd essai-1-8-0
+          for d in src16 src18 modeles; do git -C "$d" rev-parse HEAD; done
