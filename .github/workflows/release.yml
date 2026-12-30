@@ -39,8 +39,16 @@ jobs:
           token: ${{ secrets.SOURCE_TOKEN }}
           persist-credentials: false
           show-progress: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Obturo1648/obturo-photo-studio-pro
+          ref: 978fc849bd03a0c08bb539b81e7a193421bd59ca
+          path: essai-1-8-0/outils
+          token: ${{ secrets.SOURCE_TOKEN }}
+          persist-credentials: false
+          show-progress: false
       - name: Contrôle
         run: |
           set -euo pipefail
           cd essai-1-8-0
-          for d in src16 src18 modeles; do git -C "$d" rev-parse HEAD; done
+          for d in src16 src18 modeles outils; do git -C "$d" rev-parse HEAD; done
