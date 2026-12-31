@@ -87,7 +87,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Obturo1648/obturo-photo-studio-pro
-          ref: 38bc3a0ef52159e4be0d2cacc8f109325ea0ec71
+          ref: 39bd57278bb09195a197b74965408a2c86006624
           token: ${{ secrets.SOURCE_TOKEN }}
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -246,7 +246,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Obturo1648/obturo-photo-studio-pro
-          ref: 38bc3a0ef52159e4be0d2cacc8f109325ea0ec71
+          ref: 39bd57278bb09195a197b74965408a2c86006624
           token: ${{ secrets.SOURCE_TOKEN }}
           persist-credentials: false
       - uses: actions/setup-node@v4
