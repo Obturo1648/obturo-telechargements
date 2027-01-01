@@ -1,0 +1,11 @@
+#!/bin/bash
+# Installe la 1.8.0 publiée, la remplace par le fichier de mise à jour 1.8.3, et contrôle l'ouverture.
+L=$1; B=https://github.com/Obturo1648/obturo-telechargements/releases/download; mkdir -p captures; sw_vers; uname -m
+for v in 1.8.0 1.8.3; do mkdir -p $v; curl -sLf "$B/v$v/OBTURO-$v-mac-$L.app.tar.gz" | tar xz -C $v; codesign --verify --deep --strict $v/OBTURO.app && echo "$v signature OK"; codesign -dvv $v/OBTURO.app 2>&1 | grep -E "Authority|TeamIdentifier|Signature|flags"; spctl -a -vv $v/OBTURO.app 2>&1; xcrun stapler validate $v/OBTURO.app 2>&1 | tail -1; done
+curl -sLf -o n.dmg "$B/v1.8.3/OBTURO-1.8.3-mac-$L.dmg"; hdiutil verify n.dmg 2>&1 | tail -1; hdiutil attach -nobrowse -mountpoint /tmp/dmg n.dmg >/dev/null && ls -la /tmp/dmg && codesign --verify --deep --strict /tmp/dmg/OBTURO.app && echo "DMG app OK" && spctl -a -vv /tmp/dmg/OBTURO.app 2>&1; spctl -a -t open --context context:primary-signature -vv n.dmg 2>&1; hdiutil detach /tmp/dmg >/dev/null
+lance(){ open -n /Applications/OBTURO.app; sleep 25; screencapture -x captures/$1.png; P=$(pgrep -f /Applications/OBTURO.app/Contents/MacOS | head -1); echo "$1 : processus=${P:-AUCUN} version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' /Applications/OBTURO.app/Contents/Info.plist)"; ps -o rss= -p ${P:-1}; osascript -e 'tell application "System Events" to get name of every window of (first process whose name contains "obturo")' 2>&1 | head -2; osascript -e 'quit app "OBTURO"' 2>&1; sleep 4; pkill -f /Applications/OBTURO.app; sleep 2; }
+cp -R 1.8.0/OBTURO.app /Applications/; lance 1-avant
+D="$HOME/Library/Application Support/ch.capturo.desktop"; ls -la "$D" 2>&1 | head; find "$HOME/Library/WebKit/ch.capturo.desktop" -type f 2>/dev/null | wc -l
+mv /Applications/OBTURO.app /tmp/ancienne.app; cp -R 1.8.3/OBTURO.app /Applications/; lance 2-apres; lance 3-reouverte
+find "$HOME/Library/WebKit/ch.capturo.desktop" -type f 2>/dev/null | wc -l; ls -la "$D" 2>&1 | head
+E=/Applications/OBTURO.app/Contents/Resources/raw-engine; ls $E | head; PY=$(find $E/bin -name 'python3*' | head -1); "$PY" -c "import rawpy,sys;print('moteur RAW',rawpy.__version__,sys.version.split()[0])" 2>&1 | tail -2; find /Applications/OBTURO.app -name '*onnx*' | head -3; ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i obturo || echo "aucun rapport de plantage"

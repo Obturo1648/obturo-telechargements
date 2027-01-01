@@ -1,0 +1,53 @@
+name: Essai de mise à jour (rien n'est publié)
+on:
+  push:
+    branches: [essai-maj-183]
+permissions:
+  contents: read
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Installer la 1.8.0, mettre à jour, contrôler
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Continue'
+          $b='https://github.com/Obturo1648/obturo-telechargements/releases/download'
+          curl.exe -sLf -o old.exe "$b/v1.8.0/OBTURO-1.8.0-windows-x64-setup.exe"; curl.exe -sLf -o new.exe "$b/v1.8.3/OBTURO-1.8.3-windows-x64-setup.exe"
+          foreach($f in 'old.exe','new.exe'){ $s=Get-AuthenticodeSignature $f; "$f : $($s.Status) $($s.SignerCertificate.Subject) horodatage=$($s.TimeStamperCertificate -ne $null)" }
+          npm i --no-save playwright-core@1.56.0 2>&1 | Select-Object -Last 1
+          Start-Process -Wait .\old.exe -ArgumentList '/S'
+          node essai/windows.mjs
+          Get-ChildItem "$env:LOCALAPPDATA\OBTURO*" -Recurse -Depth 1 | Select-Object FullName,Length | Format-Table -AutoSize | Out-String -Width 200
+          Get-ChildItem HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall | Get-ItemProperty | Where-Object DisplayName -match OBTURO | Select-Object DisplayName,DisplayVersion,InstallLocation | Format-List
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: captures-${{ matrix.os }}
+          path: captures
+          retention-days: 3
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15-intel, label: intel }
+          - { os: macos-15, label: arm64 }
+          - { os: macos-14, label: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash essai/mac.sh ${{ matrix.label }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: captures-${{ matrix.os }}
+          path: captures
+          retention-days: 3
